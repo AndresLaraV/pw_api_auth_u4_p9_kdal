@@ -9,6 +9,8 @@ import jakarta.ws.rs.core.Response;
 import uce.edu.web.api.auth.model.Rol;
 import uce.edu.web.api.auth.model.Usuario;
 import io.smallrye.jwt.build.Jwt;
+import io.smallrye.config.ConfigMapping;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.mindrot.jbcrypt.BCrypt;
 
 import java.time.Instant;
@@ -22,6 +24,9 @@ public class AuthResource {
 
     @Inject
     EntityManager em;
+
+    @ConfigProperty(name = "auth.token.ttl", defaultValue = "3600")
+    long tokenTtl;
 
     @POST
     @Path("/token")
@@ -61,12 +66,12 @@ public class AuthResource {
                 .groups(roles)
                 .claim("userId", usuario.getId())
                 .issuedAt(now)
-                .expiresAt(now.plusSeconds(3600))
+                .expiresAt(now.plusSeconds(tokenTtl))
                 .sign();
 
         return Response.ok(new TokenResponse(
                 jwt,
-                now.plusSeconds(3600).getEpochSecond(),
+                now.plusSeconds(tokenTtl).getEpochSecond(),
                 roles)).build();
     }
 
