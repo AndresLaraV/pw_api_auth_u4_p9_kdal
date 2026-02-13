@@ -9,9 +9,11 @@ import jakarta.ws.rs.core.Response;
 import uce.edu.web.api.auth.model.Rol;
 import uce.edu.web.api.auth.model.Usuario;
 import io.smallrye.jwt.build.Jwt;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.mindrot.jbcrypt.BCrypt;
 
 import java.time.Instant;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -22,6 +24,12 @@ public class AuthResource {
 
     @Inject
     EntityManager em;
+
+    @ConfigProperty(name = "auth.issuer", defaultValue = "matricula-auth")
+    String issuer;
+
+    @ConfigProperty(name = "auth.token.ttl", defaultValue = "3600")
+    long tokenTtl;
 
     @POST
     @Path("/token")
@@ -55,20 +63,72 @@ public class AuthResource {
 
         // 4. Generar JWT
         Instant now = Instant.now();
-        String jwt = Jwt.issuer("matricula-auth")
-                .subject(usuario.getUsername())
-                .upn(usuario.getEmail())
-                .groups(roles)
-                .claim("userId", usuario.getId())
-                .issuedAt(now)
-                .expiresAt(now.plusSeconds(3600))
-                .sign();
+        String jwt = generarToken(usuario, roles, now);
 
         return Response.ok(new TokenResponse(
                 jwt,
-                now.plusSeconds(3600).getEpochSecond(),
+            now.plusSeconds(tokenTtl).getEpochSecond(),
                 roles)).build();
     }
+
+        @POST
+        @Path("/login")
+        @Consumes(MediaType.APPLICATION_JSON)
+        @Produces(MediaType.APPLICATION_JSON)
+        @Transactional
+        public Response loginConRol(LoginConRolRequest login) {
+
+        Usuario usuario = Usuario.find("username", login.getUsername()).firstResult();
+        if (usuario == null) {
+            return Response.status(Response.Status.UNAUTHORIZED)
+                .entity("Usuario no encontrado").build();
+        }
+
+        if (!BCrypt.checkpw(login.getPassword(), usuario.getPasswordHash())) {
+            return Response.status(Response.Status.UNAUTHORIZED)
+                .entity("Contraseña incorrecta").build();
+        }
+
+        if (login.getRol() == null || login.getRol().isBlank()) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                .entity("El rol es obligatorio").build();
+        }
+
+        String rolIngresado = login.getRol().trim();
+        boolean usuarioTieneRol = usuario.getRoles() != null && usuario.getRoles()
+            .stream()
+            .map(Rol::getNombre)
+            .filter(Objects::nonNull)
+            .anyMatch(rol -> rol.equalsIgnoreCase(rolIngresado));
+
+        if (!usuarioTieneRol) {
+            return Response.status(Response.Status.UNAUTHORIZED)
+                .entity("El usuario no tiene el rol solicitado").build();
+        }
+
+        Set<String> rolesToken = Set.of(rolIngresado.toLowerCase());
+        Instant now = Instant.now();
+        String jwt = generarToken(usuario, rolesToken, now);
+
+        return Response.ok(new LoginConRolResponse(
+            usuario.getUsername(),
+            login.getPassword(),
+            rolIngresado,
+            jwt,
+            now.plusSeconds(tokenTtl).getEpochSecond()
+        )).build();
+        }
+
+        private String generarToken(Usuario usuario, Set<String> roles, Instant now) {
+        return Jwt.issuer(issuer)
+            .subject(usuario.getUsername())
+            .upn(usuario.getEmail())
+            .groups(roles)
+            .claim("userId", usuario.getId())
+            .issuedAt(now)
+            .expiresAt(now.plusSeconds(tokenTtl))
+            .sign();
+        }
 
     @POST
     @Path("/register")
@@ -158,6 +218,52 @@ public class AuthResource {
 
         public void setPassword(String password) {
             this.password = password;
+        }
+    }
+
+    public static class LoginConRolRequest {
+        private String username;
+        private String password;
+        private String rol;
+
+        public String getUsername() {
+            return username;
+        }
+
+        public void setUsername(String username) {
+            this.username = username;
+        }
+
+        public String getPassword() {
+            return password;
+        }
+
+        public void setPassword(String password) {
+            this.password = password;
+        }
+
+        public String getRol() {
+            return rol;
+        }
+
+        public void setRol(String rol) {
+            this.rol = rol;
+        }
+    }
+
+    public static class LoginConRolResponse {
+        public String username;
+        public String password;
+        public String rol;
+        public String token;
+        public long expiresAt;
+
+        public LoginConRolResponse(String username, String password, String rol, String token, long expiresAt) {
+            this.username = username;
+            this.password = password;
+            this.rol = rol;
+            this.token = token;
+            this.expiresAt = expiresAt;
         }
     }
 
